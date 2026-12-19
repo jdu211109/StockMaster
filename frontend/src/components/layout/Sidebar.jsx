@@ -3,9 +3,14 @@ import {
     LayoutDashboard,
     Package,
     ArrowLeftRight,
-    LogOut
+    LogOut,
+    Building2,
+    ClipboardList,
+    Users,
+    Settings
 } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
+import { usePreferences } from '../../services/preferences';
 
 const navItems = [
     { path: '/', icon: LayoutDashboard, label: 'Dashboard' },
@@ -15,7 +20,17 @@ const navItems = [
 
 export default function Sidebar() {
     const { user, logout } = useAuthStore();
+    const { t } = usePreferences();
     const navigate = useNavigate();
+    const visibleNavItems = [
+        ...navItems,
+        ...(user?.role === 'admin' || user?.role === 'manager' ? [
+            { path: '/replenishment', icon: ClipboardList, label: 'Replenishment' },
+            { path: '/admin', icon: Building2, label: 'Setup' },
+        ] : []),
+        ...(user?.role === 'admin' ? [{ path: '/users', icon: Users, label: 'Users' }] : []),
+        { path: '/settings', icon: Settings, label: 'Settings' },
+    ];
 
     const handleLogout = () => {
         logout();
@@ -37,7 +52,7 @@ export default function Sidebar() {
             </div>
 
             <nav className="sidebar-nav">
-                {navItems.map(({ path, icon: Icon, label }) => (
+                {visibleNavItems.map(({ path, icon: Icon, label }) => (
                     <NavLink
                         key={path}
                         to={path}
@@ -55,7 +70,7 @@ export default function Sidebar() {
                         })}
                     >
                         <Icon size={20} />
-                        <span>{label}</span>
+                        <span>{t(label)}</span>
                     </NavLink>
                 ))}
             </nav>
@@ -83,7 +98,7 @@ export default function Sidebar() {
                     <div>
                         <div style={{ fontSize: 'var(--font-size-sm)', fontWeight: 500 }}>{user?.full_name || 'Administrator'}</div>
                         <div style={{ fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)' }}>
-                            {user?.role === 'admin' ? 'Administrator' : user?.role === 'manager' ? 'Manager' : 'Staff'}
+                            {user?.role === 'admin' ? t('Administrator') : user?.role === 'manager' ? t('Manager') : t('Staff')}
                         </div>
                     </div>
                 </div>
@@ -93,7 +108,7 @@ export default function Sidebar() {
                     style={{ width: '100%', justifyContent: 'flex-start' }}
                 >
                     <LogOut size={18} />
-                    Sign Out
+                    {t('Sign Out')}
                 </button>
             </div>
         </aside>

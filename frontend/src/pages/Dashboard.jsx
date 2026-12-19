@@ -1,64 +1,71 @@
 import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
 import { Package, AlertTriangle, ArrowLeftRight, TrendingUp, TrendingDown, DollarSign } from 'lucide-react';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { inventoryService } from '../services/inventoryService';
+import { usePreferences } from '../services/preferences';
 
 export default function Dashboard() {
-    const { data: products } = useQuery({
-        queryKey: ['products'],
-        queryFn: () => inventoryService.getProducts({ size: 100 })
+    const { t, formatCurrency, language } = usePreferences();
+    const [days, setDays] = useState(7);
+    const [locationId, setLocationId] = useState('');
+    const { data: summary, isLoading, error } = useQuery({
+        queryKey: ['dashboardSummary', days, locationId],
+        queryFn: () => inventoryService.getDashboardSummary({
+            days,
+            ...(locationId ? { location_id: Number(locationId) } : {}),
+        }),
     });
 
     const { data: lowStock } = useQuery({
-        queryKey: ['lowStock'],
-        queryFn: () => inventoryService.getLowStockAlerts()
+        queryKey: ['lowStock', locationId],
+        queryFn: () => inventoryService.getLowStockAlerts(locationId ? { location_id: Number(locationId) } : {})
+    });
+
+    const { data: locations } = useQuery({
+        queryKey: ['adminEntities', 'locations'],
+        queryFn: inventoryService.getLocations,
     });
 
     const { data: transactions } = useQuery({
-        queryKey: ['recentTransactions'],
-        queryFn: () => inventoryService.getTransactions({ size: 10 })
+        queryKey: ['recentTransactions', locationId],
+        queryFn: () => inventoryService.getTransactions({
+            size: 10,
+            ...(locationId ? { location_id: Number(locationId) } : {}),
+        })
     });
 
-    // Calculate total warehouse value
-    const totalStockValue = products?.items?.reduce((sum, p) => 
-        sum + (parseFloat(p.unit_price) * p.total_stock), 0
-    ) || 0;
-
-    // Chart data based on recent transactions
-    const chartData = [
-        { name: 'Mon', in: 0, out: 0 },
-        { name: 'Tue', in: 0, out: 0 },
-        { name: 'Wed', in: 0, out: 0 },
-        { name: 'Thu', in: 0, out: 0 },
-        { name: 'Fri', in: 0, out: 0 },
-        { name: 'Sat', in: 0, out: 0 },
-        { name: 'Sun', in: 0, out: 0 },
-    ];
-
-    // Fill data from transactions
-    transactions?.items?.forEach(t => {
-        const date = new Date(t.created_at);
-        const dayIndex = date.getDay();
-        const ruDayIndex = dayIndex === 0 ? 6 : dayIndex - 1;
-        if (t.type === 'stock_in') {
-            chartData[ruDayIndex].in += t.quantity;
-        } else {
-            chartData[ruDayIndex].out += t.quantity;
-        }
-    });
+    const chartData = summary?.movement?.map((day) => ({
+        name: new Date(`${day.day}T00:00:00`).toLocaleDateString(language === 'ru' ? 'ru-RU' : 'en-US', { day: 'numeric', month: 'short' }),
+        in: day.stock_in,
+        out: day.stock_out,
+    })) || [];
 
     const stats = [
-        { label: 'Total Products', value: products?.total || 0, icon: Package, color: '#3b82f6' },
-        { label: 'Stock Value', value: `$${totalStockValue.toLocaleString()}`, icon: DollarSign, color: '#8b5cf6' },
-        { label: 'Low Stock', value: lowStock?.total || 0, icon: AlertTriangle, color: '#f59e0b' },
-        { label: 'Transactions', value: transactions?.total || 0, icon: ArrowLeftRight, color: '#10b981' },
+        { label: t('Total Products'), value: summary?.product_count || 0, icon: Package, color: '#3b82f6' },
+        { label: t('Stock Value (cost)'), value: formatCurrency(summary?.stock_value), icon: DollarSign, color: '#8b5cf6' },
+        { label: t('Low Stock'), value: summary?.low_stock_count ?? lowStock?.total ?? 0, icon: AlertTriangle, color: '#f59e0b' },
+        { label: `${t('Transactions')} (${days} ${t('days')})`, value: summary?.transaction_count || 0, icon: ArrowLeftRight, color: '#10b981' },
     ];
 
     return (
         <div className="fade-in">
             <div className="page-header">
-                <h1 className="page-title">Dashboard</h1>
+                <h1 className="page-title">{t('Dashboard')}</h1>
+                <div className="flex gap-sm">
+                    <select className="input" value={days} onChange={(event) => setDays(Number(event.target.value))} aria-label="Dashboard period">
+                        <option value={7}>{t('7 days')}</option>
+                        <option value={30}>{t('30 days')}</option>
+                        <option value={90}>{t('90 days')}</option>
+                    </select>
+                    <select className="input" value={locationId} onChange={(event) => setLocationId(event.target.value)} aria-label="Filter by location">
+                        <option value="">{t('All locations')}</option>
+                        {locations?.items?.map((location) => <option key={location.id} value={location.id}>{location.name}</option>)}
+                    </select>
+                </div>
             </div>
+
+            {error && <p role="alert" style={{ color: 'var(--color-danger)' }}>{error.response?.data?.detail || error.message}</p>}
 
             {/* Stats Grid */}
             <div className="stats-grid">
@@ -69,7 +76,7 @@ export default function Dashboard() {
                         </div>
                         <div className="stat-content">
                             <h3>{label}</h3>
-                            <p>{value}</p>
+                            <p>{isLoading ? '…' : value}</p>
                         </div>
                     </div>
                 ))}
@@ -79,7 +86,7 @@ export default function Dashboard() {
             <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 'var(--space-lg)', marginBottom: 'var(--space-xl)' }}>
                 {/* Stock Movement Chart */}
                 <div className="card">
-                    <h2 style={{ fontSize: 'var(--font-size-lg)', marginBottom: 'var(--space-lg)' }}>Stock Movement (Week)</h2>
+                    <h2 style={{ fontSize: 'var(--font-size-lg)', marginBottom: 'var(--space-lg)' }}>{t('Stock Movement')}</h2>
                     <div style={{ height: 300 }}>
                         <ResponsiveContainer width="100%" height="100%">
                             <AreaChart data={chartData}>
@@ -97,8 +104,8 @@ export default function Dashboard() {
                                 <XAxis dataKey="name" stroke="#64748b" />
                                 <YAxis stroke="#64748b" />
                                 <Tooltip contentStyle={{ background: '#1e293b', border: '1px solid #334155', borderRadius: 8 }} />
-                                <Area type="monotone" dataKey="in" stroke="#10b981" fillOpacity={1} fill="url(#colorIn)" name="Stock In" />
-                                <Area type="monotone" dataKey="out" stroke="#ef4444" fillOpacity={1} fill="url(#colorOut)" name="Stock Out" />
+                                <Area type="monotone" dataKey="in" stroke="#10b981" fillOpacity={1} fill="url(#colorIn)" name={t('Stock In')} />
+                                <Area type="monotone" dataKey="out" stroke="#ef4444" fillOpacity={1} fill="url(#colorOut)" name={t('Stock Out')} />
                             </AreaChart>
                         </ResponsiveContainer>
                     </div>
@@ -108,7 +115,7 @@ export default function Dashboard() {
                 <div className="card">
                     <h2 style={{ fontSize: 'var(--font-size-lg)', marginBottom: 'var(--space-lg)', display: 'flex', alignItems: 'center', gap: 'var(--space-sm)' }}>
                         <AlertTriangle size={20} style={{ color: 'var(--color-warning)' }} />
-                        Low Stock
+                        {t('Low Stock')}
                     </h2>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-md)', maxHeight: 280, overflowY: 'auto' }}>
                         {lowStock?.items?.length > 0 ? (
@@ -125,17 +132,17 @@ export default function Dashboard() {
                                     <div>
                                         <div style={{ fontWeight: 500 }}>{item.product_name}</div>
                                         <div style={{ fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)' }}>
-                                            Min. level: {item.reorder_level}
+                                            {t('Min. level')}: {item.reorder_level}
                                         </div>
                                     </div>
                                     <span className={`badge ${item.current_quantity <= 5 ? 'badge-danger' : 'badge-warning'}`}>
-                                        {item.current_quantity} pcs
+                                        {item.current_quantity} {t('pcs')}
                                     </span>
                                 </div>
                             ))
                         ) : (
                             <p className="text-muted" style={{ textAlign: 'center', padding: 'var(--space-lg)' }}>
-                                ✓ All products are in sufficient quantity
+                                ✓ {t('All products are in sufficient quantity')}
                             </p>
                         )}
                     </div>
@@ -144,41 +151,41 @@ export default function Dashboard() {
 
             {/* Recent Transactions */}
             <div className="card">
-                <h2 style={{ fontSize: 'var(--font-size-lg)', marginBottom: 'var(--space-lg)' }}>Recent Transactions</h2>
+                <h2 style={{ fontSize: 'var(--font-size-lg)', marginBottom: 'var(--space-lg)' }}>{t('Recent Transactions')}</h2>
                 <table className="table">
                     <thead>
                         <tr>
-                            <th>Product</th>
-                            <th>Type</th>
-                            <th>Quantity</th>
-                            <th>Reference</th>
-                            <th>Date</th>
+                            <th>{t('Product')}</th>
+                            <th>{t('Type')}</th>
+                            <th>{t('Quantity')}</th>
+                            <th>{t('Reference')}</th>
+                            <th>{t('Date')}</th>
                         </tr>
                     </thead>
                     <tbody>
                         {transactions?.items?.length > 0 ? (
-                            transactions.items.map((t) => (
-                                <tr key={t.id}>
-                                    <td>{t.product_name || '-'}</td>
+                            transactions.items.map((transaction) => (
+                                <tr key={transaction.id}>
+                                    <td>{transaction.product_name || '-'}</td>
                                     <td>
-                                        <span className={`badge ${t.type === 'stock_in' ? 'badge-success' : 'badge-danger'}`}>
-                                            {t.type === 'stock_in' ? 'Stock In' : 'Stock Out'}
+                                        <span className={`badge ${transaction.type === 'stock_in' ? 'badge-success' : 'badge-danger'}`}>
+                                            {t(transaction.type === 'stock_in' ? 'Stock In' : 'Stock Out')}
                                         </span>
                                     </td>
                                     <td style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-xs)' }}>
-                                        {t.type === 'stock_in' ? (
+                                        {transaction.type === 'stock_in' ? (
                                             <TrendingUp size={16} style={{ color: 'var(--color-success)' }} />
                                         ) : (
                                             <TrendingDown size={16} style={{ color: 'var(--color-danger)' }} />
                                         )}
-                                        {t.quantity}
+                                        {transaction.quantity}
                                     </td>
-                                    <td className="text-muted">{t.reference || '-'}</td>
-                                    <td className="text-muted">{new Date(t.created_at).toLocaleString()}</td>
+                                    <td className="text-muted">{transaction.reference || '-'}</td>
+                                    <td className="text-muted">{new Date(transaction.created_at).toLocaleString(language === 'ru' ? 'ru-RU' : 'en-US')}</td>
                                 </tr>
                             ))
                         ) : (
-                            <tr><td colSpan={5} className="text-center text-muted">No transactions</td></tr>
+                            <tr><td colSpan={5} className="text-center text-muted">{t('No transactions')}</td></tr>
                         )}
                     </tbody>
                 </table>

@@ -2,8 +2,10 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../store/authStore';
 import { LogIn, Mail, Lock, AlertCircle } from 'lucide-react';
+import { usePreferences } from '../services/preferences';
 
 export default function Login() {
+    const { t } = usePreferences();
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
     const [error, setError] = useState('');
@@ -46,7 +48,7 @@ export default function Login() {
                     }}>
                         StockMaster
                     </h1>
-                    <p className="text-muted">Inventory Management</p>
+                    <p className="text-muted">{t('Inventory Management')}</p>
                 </div>
 
                 {error && (
@@ -63,13 +65,13 @@ export default function Login() {
                         fontSize: 'var(--font-size-sm)'
                     }}>
                         <AlertCircle size={18} />
-                        {error}
+                        {t(error)}
                     </div>
                 )}
 
                 <form onSubmit={handleSubmit}>
                     <div className="form-group">
-                        <label className="form-label">Email</label>
+                        <label className="form-label">{t('Email')}</label>
                         <div style={{ position: 'relative' }}>
                             <Mail size={18} style={{
                                 position: 'absolute',
@@ -91,7 +93,7 @@ export default function Login() {
                     </div>
 
                     <div className="form-group">
-                        <label className="form-label">Password</label>
+                        <label className="form-label">{t('Password')}</label>
                         <div style={{ position: 'relative' }}>
                             <Lock size={18} style={{
                                 position: 'absolute',
@@ -119,7 +121,7 @@ export default function Login() {
                         disabled={isLoading}
                     >
                         <LogIn size={18} />
-                        {isLoading ? 'Signing in...' : 'Sign In'}
+                        {isLoading ? t('Signing in...') : t('Sign In')}
                     </button>
                 </form>
             </div>

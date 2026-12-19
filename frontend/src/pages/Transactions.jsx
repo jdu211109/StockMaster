@@ -2,8 +2,10 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Plus, X, TrendingUp, TrendingDown, Download } from 'lucide-react';
 import { inventoryService } from '../services/inventoryService';
+import { usePreferences } from '../services/preferences';
 
 export default function Transactions() {
+    const { t, language } = usePreferences();
     const [showModal, setShowModal] = useState(false);
     const [filter, setFilter] = useState({ type: '' });
     const queryClient = useQueryClient();
@@ -21,6 +23,10 @@ export default function Transactions() {
         queryKey: ['products'], 
         queryFn: () => inventoryService.getProducts({ size: 100 }) 
     });
+    const { data: locations } = useQuery({
+        queryKey: ['adminEntities', 'locations'],
+        queryFn: inventoryService.getLocations,
+    });
 
     const createMutation = useMutation({
         mutationFn: inventoryService.createTransaction,
@@ -37,6 +43,7 @@ export default function Transactions() {
         const formData = new FormData(e.target);
         const data = {
             product_id: parseInt(formData.get('product_id')),
+            location_id: parseInt(formData.get('location_id')),
             type: formData.get('type'),
             quantity: parseInt(formData.get('quantity')),
             reference: formData.get('reference') || null,
@@ -48,9 +55,9 @@ export default function Transactions() {
     const exportToCSV = () => {
         if (!data?.items?.length) return;
         
-        const headers = ['Date', 'Type', 'Product', 'Quantity', 'Reference', 'Notes'];
+        const headers = ['Date', 'Type', 'Product', 'Quantity', 'Reference', 'Notes'].map(t);
         const rows = data.items.map(t => [
-            new Date(t.created_at).toLocaleString(),
+            new Date(t.created_at).toLocaleString(language === 'ru' ? 'ru-RU' : 'en-US'),
             t.type === 'stock_in' ? 'Stock In' : 'Stock Out',
             t.product_name,
             t.quantity,
@@ -68,21 +75,21 @@ export default function Transactions() {
 
     const getTypeBadge = (type) => {
         if (type === 'stock_in') {
-            return <span className="badge badge-success">Stock In</span>;
+            return <span className="badge badge-success">{t('Stock In')}</span>;
         }
-        return <span className="badge badge-danger">Stock Out</span>;
+        return <span className="badge badge-danger">{t('Stock Out')}</span>;
     };
 
     return (
         <div className="fade-in">
             <div className="page-header">
-                <h1 className="page-title">Stock In / Stock Out</h1>
+                <h1 className="page-title">{t('Stock In / Stock Out')}</h1>
                 <div className="flex gap-md">
                     <button className="btn btn-secondary" onClick={exportToCSV}>
-                        <Download size={18} /> Export CSV
+                        <Download size={18} /> {t('Export CSV')}
                     </button>
                     <button className="btn btn-primary" onClick={() => setShowModal(true)}>
-                        <Plus size={18} /> New Transaction
+                        <Plus size={18} /> {t('New Transaction')}
                     </button>
                 </div>
             </div>
@@ -95,9 +102,9 @@ export default function Transactions() {
                         value={filter.type} 
                         onChange={(e) => setFilter({ ...filter, type: e.target.value })}
                     >
-                        <option value="">All Transactions</option>
-                        <option value="stock_in">Stock In</option>
-                        <option value="stock_out">Stock Out</option>
+                        <option value="">{t('All Transactions')}</option>
+                        <option value="stock_in">{t('Stock In')}</option>
+                        <option value="stock_out">{t('Stock Out')}</option>
                     </select>
                 </div>
             </div>
@@ -109,19 +116,19 @@ export default function Transactions() {
                     <table className="table">
                         <thead>
                             <tr>
-                                <th>Date</th>
-                                <th>Type</th>
-                                <th>Product</th>
-                                <th>Quantity</th>
-                                <th>Reference</th>
-                                <th>Notes</th>
+                                <th>{t('Date')}</th>
+                                <th>{t('Type')}</th>
+                                <th>{t('Product')}</th>
+                                <th>{t('Quantity')}</th>
+                                <th>{t('Reference')}</th>
+                                <th>{t('Notes')}</th>
                             </tr>
                         </thead>
                         <tbody>
                             {data?.items?.map((t) => (
                                 <tr key={t.id}>
                                     <td className="text-muted">
-                                        {new Date(t.created_at).toLocaleString()}
+                                        {new Date(t.created_at).toLocaleString(language === 'ru' ? 'ru-RU' : 'en-US')}
                                     </td>
                                     <td>{getTypeBadge(t.type)}</td>
                                     <td>{t.product_name}</td>
@@ -140,7 +147,7 @@ export default function Transactions() {
                             {!data?.items?.length && (
                                 <tr>
                                     <td colSpan={6} className="text-center text-muted">
-                                        No transactions
+                                        {t('No transactions')}
                                     </td>
                                 </tr>
                             )}
@@ -153,7 +160,7 @@ export default function Transactions() {
                 <div className="modal-overlay" onClick={() => setShowModal(false)}>
                     <div className="modal slide-up" onClick={(e) => e.stopPropagation()}>
                         <div className="modal-header">
-                            <h2 className="modal-title">New Transaction</h2>
+                            <h2 className="modal-title">{t('New Transaction')}</h2>
                             <button 
                                 className="btn btn-secondary" 
                                 style={{ padding: '0.25rem' }} 
@@ -164,16 +171,25 @@ export default function Transactions() {
                         </div>
                         <form onSubmit={handleSubmit}>
                             <div className="form-group">
-                                <label className="form-label">Transaction Type</label>
+                                <label className="form-label">{t('Transaction Type')}</label>
                                 <select name="type" className="input" required>
-                                    <option value="stock_in">Stock In</option>
-                                    <option value="stock_out">Stock Out</option>
+                                    <option value="stock_in">{t('Stock In')}</option>
+                                    <option value="stock_out">{t('Stock Out')}</option>
                                 </select>
                             </div>
                             <div className="form-group">
-                                <label className="form-label">Product</label>
+                                <label className="form-label">{t('Location')}</label>
+                                <select name="location_id" className="input" required>
+                                    <option value="">{t('Select location')}</option>
+                                    {locations?.items?.map((location) => (
+                                        <option key={location.id} value={location.id}>{location.name}</option>
+                                    ))}
+                                </select>
+                            </div>
+                            <div className="form-group">
+                                <label className="form-label">{t('Product')}</label>
                                 <select name="product_id" className="input" required>
-                                    <option value="">Select product</option>
+                                    <option value="">{t('Select product')}</option>
                                     {products?.items?.map(p => (
                                         <option key={p.id} value={p.id}>
                                             {p.name} ({p.sku}) - Stock: {p.total_stock}
@@ -182,7 +198,7 @@ export default function Transactions() {
                                 </select>
                             </div>
                             <div className="form-group">
-                                <label className="form-label">Quantity</label>
+                                <label className="form-label">{t('Quantity')}</label>
                                 <input 
                                     name="quantity" 
                                     type="number" 
@@ -193,20 +209,20 @@ export default function Transactions() {
                                 />
                             </div>
                             <div className="form-group">
-                                <label className="form-label">Reference (invoice, receipt, etc.)</label>
+                                <label className="form-label">{t('Reference (invoice, receipt, etc.)')}</label>
                                 <input 
                                     name="reference" 
                                     className="input" 
-                                    placeholder="Document number"
+                                    placeholder={t('Document number')}
                                 />
                             </div>
                             <div className="form-group">
-                                <label className="form-label">Notes</label>
+                                <label className="form-label">{t('Notes')}</label>
                                 <textarea 
                                     name="notes" 
                                     className="input" 
                                     rows={2} 
-                                    placeholder="Additional information"
+                                    placeholder={t('Additional information')}
                                 />
                             </div>
                             <div className="form-actions">
@@ -215,10 +231,10 @@ export default function Transactions() {
                                     className="btn btn-secondary" 
                                     onClick={() => setShowModal(false)}
                                 >
-                                    Cancel
+                                    {t('Cancel')}
                                 </button>
                                 <button type="submit" className="btn btn-primary">
-                                    Create
+                                    {t('Create')}
                                 </button>
                             </div>
                         </form>

@@ -6,6 +6,10 @@ import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Products from './pages/Products';
 import Transactions from './pages/Transactions';
+import AdminManagement from './pages/AdminManagement';
+import Replenishment from './pages/Replenishment';
+import UserManagement from './pages/UserManagement';
+import Settings from './pages/Settings';
 
 function ProtectedRoute({ children }) {
     const { isAuthenticated, isLoading } = useAuthStore();
@@ -23,6 +27,11 @@ function ProtectedRoute({ children }) {
     }
 
     return children;
+}
+
+function RoleRoute({ roles, children }) {
+    const { user } = useAuthStore();
+    return roles.includes(user?.role) ? children : <Navigate to="/" replace />;
 }
 
 function App() {
@@ -52,6 +61,10 @@ function App() {
                                 <Route path="/" element={<Dashboard />} />
                                 <Route path="/products" element={<Products />} />
                                 <Route path="/transactions" element={<Transactions />} />
+                                <Route path="/admin" element={<RoleRoute roles={['admin', 'manager']}><AdminManagement /></RoleRoute>} />
+                                <Route path="/replenishment" element={<RoleRoute roles={['admin', 'manager']}><Replenishment /></RoleRoute>} />
+                                <Route path="/users" element={<RoleRoute roles={['admin']}><UserManagement /></RoleRoute>} />
+                                <Route path="/settings" element={<Settings />} />
                             </Routes>
                         </Layout>
                     </ProtectedRoute>

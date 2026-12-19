@@ -6,6 +6,8 @@ from app.api.routes.products import router as products_router
 from app.api.routes.locations import router as locations_router
 from app.api.routes.inventory import router as inventory_router
 from app.api.routes.transactions import router as transactions_router
+from app.api.routes.users import router as users_router
+from app.api.routes.dashboard import router as dashboard_router
 
 __all__ = [
     "auth_router",
@@ -15,4 +17,6 @@ __all__ = [
     "locations_router",
     "inventory_router",
     "transactions_router",
+    "users_router",
+    "dashboard_router",
 ]

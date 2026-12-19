@@ -1,18 +1,71 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Plus, Search, Edit, Trash2, X, Download, AlertTriangle } from 'lucide-react';
+import { Plus, Search, Edit, Trash2, X, Download, AlertTriangle, Upload } from 'lucide-react';
 import { inventoryService } from '../services/inventoryService';
+import { usePreferences } from '../services/preferences';
+import { useAuthStore } from '../store/authStore';
+
+function previewCsv(text) {
+    const firstLine = text.split(/\r?\n/, 1)[0] || '';
+    const delimiter = (firstLine.match(/;/g) || []).length > (firstLine.match(/,/g) || []).length ? ';' : ',';
+    const rows = [];
+    let row = [];
+    let field = '';
+    let quoted = false;
+
+    for (let index = 0; index < text.length; index += 1) {
+        const char = text[index];
+        if (char === '"' && quoted && text[index + 1] === '"') {
+            field += '"';
+            index += 1;
+        } else if (char === '"') {
+            quoted = !quoted;
+        } else if (char === delimiter && !quoted) {
+            row.push(field);
+            field = '';
+        } else if ((char === '\n' || char === '\r') && !quoted) {
+            if (char === '\r' && text[index + 1] === '\n') index += 1;
+            row.push(field);
+            if (row.some((cell) => cell.trim())) rows.push(row);
+            row = [];
+            field = '';
+            if (rows.length === 6) break;
+        } else {
+            field += char;
+        }
+    }
+
+    if (rows.length < 6 && (field || row.length)) {
+        row.push(field);
+        if (row.some((cell) => cell.trim())) rows.push(row);
+    }
+    return rows;
+}
 
 export default function Products() {
+    const { t, formatCurrency } = usePreferences();
+    const user = useAuthStore((state) => state.user);
+    const canManageProducts = user?.role === 'admin' || user?.role === 'manager';
     const [search, setSearch] = useState('');
     const [showModal, setShowModal] = useState(false);
     const [editingProduct, setEditingProduct] = useState(null);
     const [deleteConfirm, setDeleteConfirm] = useState(null);
+    const [importPreview, setImportPreview] = useState([]);
+    const [pendingImportFile, setPendingImportFile] = useState(null);
+    const [importReadError, setImportReadError] = useState('');
     const queryClient = useQueryClient();
 
     const { data, isLoading } = useQuery({
         queryKey: ['products', search],
         queryFn: () => inventoryService.getProducts({ search, size: 100 })
+    });
+    const { data: categories } = useQuery({
+        queryKey: ['adminEntities', 'categories'],
+        queryFn: inventoryService.getCategories,
+    });
+    const { data: suppliers } = useQuery({
+        queryKey: ['adminEntities', 'suppliers'],
+        queryFn: inventoryService.getSuppliers,
     });
 
     const createMutation = useMutation({
@@ -42,6 +95,14 @@ export default function Products() {
         }
     });
 
+    const importMutation = useMutation({
+        mutationFn: inventoryService.importProductsCSV,
+        onSuccess: () => {
+            queryClient.invalidateQueries({ queryKey: ['products'] });
+            queryClient.invalidateQueries({ queryKey: ['lowStock'] });
+        },
+    });
+
     const handleSubmit = (e) => {
         e.preventDefault();
         const formData = new FormData(e.target);
@@ -52,6 +113,8 @@ export default function Products() {
             unit_price: parseFloat(formData.get('unit_price')) || 0, 
             cost_price: parseFloat(formData.get('cost_price')) || 0,
             unit: formData.get('unit') || 'pcs',
+            category_id: formData.get('category_id') ? parseInt(formData.get('category_id')) : null,
+            supplier_id: formData.get('supplier_id') ? parseInt(formData.get('supplier_id')) : null,
         };
         
         const stockValue = parseInt(formData.get('stock')) || 0;
@@ -66,7 +129,7 @@ export default function Products() {
     const exportToCSV = () => {
         if (!data?.items?.length) return;
         
-        const headers = ['SKU', 'Name', 'Description', 'Sale Price', 'Cost Price', 'Unit', 'Stock'];
+        const headers = ['SKU', 'Name', 'Description', 'Sale Price', 'Cost Price', 'Unit', 'Stock'].map(t);
         const rows = data.items.map(p => [
             p.sku,
             p.name,
@@ -98,16 +161,94 @@ export default function Products() {
     return (
         <div className="fade-in">
             <div className="page-header">
-                <h1 className="page-title">Products</h1>
+                <h1 className="page-title">{t('Products')}</h1>
                 <div className="flex gap-md">
+                    {canManageProducts && (
+                        <label className="btn btn-secondary" style={{ cursor: 'pointer' }}>
+                            <Upload size={18} /> {t('Import CSV')}
+                            <input
+                                type="file"
+                                accept=".csv,text/csv"
+                                hidden
+                                onChange={(event) => {
+                                    const file = event.target.files?.[0];
+                                    if (file) {
+                                        importMutation.reset();
+                                        setPendingImportFile(file);
+                                        setImportPreview([]);
+                                        setImportReadError('');
+                                        file.text().then(
+                                            (text) => {
+                                                const rows = previewCsv(text);
+                                                setImportPreview(rows);
+                                                if (!rows.length) setImportReadError(t('CSV contains no previewable rows.'));
+                                            },
+                                            (readError) => setImportReadError(readError.message),
+                                        );
+                                    }
+                                    event.target.value = '';
+                                }}
+                            />
+                        </label>
+                    )}
                     <button className="btn btn-secondary" onClick={exportToCSV}>
-                        <Download size={18} /> Export CSV
+                        <Download size={18} /> {t('Export CSV')}
                     </button>
-                    <button className="btn btn-primary" onClick={() => { setEditingProduct(null); setShowModal(true); }}>
-                        <Plus size={18} /> Add Product
-                    </button>
+                    {canManageProducts && <button className="btn btn-primary" onClick={() => { setEditingProduct(null); setShowModal(true); }}>
+                        <Plus size={18} /> {t('Add Product')}
+                    </button>}
                 </div>
             </div>
+
+            {(importMutation.error || importReadError) && (
+                <div role="alert" className="card" style={{ color: 'var(--color-danger)', marginBottom: 'var(--space-lg)' }}>
+                    {importReadError || (typeof importMutation.error?.response?.data?.detail === 'string'
+                        ? importMutation.error.response.data.detail
+                        : JSON.stringify(importMutation.error?.response?.data?.detail || importMutation.error?.message))}
+                </div>
+            )}
+            {importMutation.data && (
+                <div className="card" role="status" style={{ marginBottom: 'var(--space-lg)' }}>
+                    Imported {importMutation.data.imported} products.
+                </div>
+            )}
+
+            {pendingImportFile && importPreview.length > 0 && (
+                <div className="modal-overlay" onClick={() => { setPendingImportFile(null); setImportPreview([]); }}>
+                    <div className="modal slide-up" onClick={(event) => event.stopPropagation()}>
+                        <div className="modal-header">
+                            <h2 className="modal-title">{t('Preview CSV import')}</h2>
+                            <button className="btn btn-secondary" onClick={() => { setPendingImportFile(null); setImportPreview([]); }}><X size={20} /></button>
+                        </div>
+                        <p className="text-muted">{pendingImportFile.name} — {t('first five data rows')}</p>
+                        <div style={{ overflowX: 'auto' }}>
+                            <table className="table">
+                                <thead><tr>{importPreview[0].map((cell, index) => <th key={`${cell}-${index}`}>{cell}</th>)}</tr></thead>
+                                <tbody>
+                                    {importPreview.slice(1).map((row, rowIndex) => (
+                                        <tr key={rowIndex}>
+                                            {importPreview[0].map((_, columnIndex) => <td key={columnIndex}>{row[columnIndex] || '-'}</td>)}
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                        {importMutation.error && <p role="alert" style={{ color: 'var(--color-danger)' }}>
+                            {JSON.stringify(importMutation.error.response?.data?.detail || importMutation.error.message)}
+                        </p>}
+                        <div className="form-actions">
+                            <button className="btn btn-secondary" onClick={() => { setPendingImportFile(null); setImportPreview([]); }}>Cancel</button>
+                            <button
+                                className="btn btn-primary"
+                                disabled={importMutation.isPending || importPreview.length < 2}
+                                onClick={() => importMutation.mutate(pendingImportFile, {
+                                    onSuccess: () => { setPendingImportFile(null); setImportPreview([]); },
+                                })}
+                            >{importMutation.isPending ? t('Importing...') : t('Import products')}</button>
+                        </div>
+                    </div>
+                </div>
+            )}
 
             <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
                 <div style={{ position: 'relative' }}>
@@ -116,7 +257,7 @@ export default function Products() {
                         type="text" 
                         className="input" 
                         style={{ paddingLeft: 40 }} 
-                        placeholder="Search products..." 
+                        placeholder={t('Search products...')}
                         value={search} 
                         onChange={(e) => setSearch(e.target.value)} 
                     />
@@ -130,12 +271,12 @@ export default function Products() {
                     <table className="table">
                         <thead>
                             <tr>
-                                <th>SKU</th>
-                                <th>Name</th>
-                                <th>Price</th>
-                                <th>Cost</th>
-                                <th>Stock</th>
-                                <th>Actions</th>
+                                <th>{t('SKU')}</th>
+                                <th>{t('Name')}</th>
+                                <th>{t('Price')}</th>
+                                <th>{t('Cost')}</th>
+                                <th>{t('Stock')}</th>
+                                {canManageProducts && <th>{t('Actions')}</th>}
                             </tr>
                         </thead>
                         <tbody>
@@ -150,14 +291,14 @@ export default function Products() {
                                             </div>
                                         )}
                                     </td>
-                                    <td>${parseFloat(p.unit_price).toLocaleString()}</td>
-                                    <td className="text-muted">${parseFloat(p.cost_price).toLocaleString()}</td>
+                                    <td>{formatCurrency(p.unit_price)}</td>
+                                    <td className="text-muted">{formatCurrency(p.cost_price)}</td>
                                     <td>
                                         <span className={`badge ${p.total_stock < 10 ? 'badge-danger' : p.total_stock < 20 ? 'badge-warning' : 'badge-success'}`}>
                                             {p.total_stock} {p.unit || 'pcs'}
                                         </span>
                                     </td>
-                                    <td>
+                                    {canManageProducts && <td>
                                         <div className="flex gap-sm">
                                             <button 
                                                 className="btn btn-secondary" 
@@ -176,13 +317,13 @@ export default function Products() {
                                                 <Trash2 size={16} />
                                             </button>
                                         </div>
-                                    </td>
+                                    </td>}
                                 </tr>
                             ))}
                             {!data?.items?.length && (
                                 <tr>
-                                    <td colSpan={6} className="text-center text-muted">
-                                        No products found
+                                    <td colSpan={canManageProducts ? 6 : 5} className="text-center text-muted">
+                                        {t('No products found')}
                                     </td>
                                 </tr>
                             )}
@@ -196,36 +337,36 @@ export default function Products() {
                 <div className="modal-overlay" onClick={() => setShowModal(false)}>
                     <div className="modal slide-up" onClick={(e) => e.stopPropagation()}>
                         <div className="modal-header">
-                            <h2 className="modal-title">{editingProduct ? 'Edit Product' : 'Add Product'}</h2>
+                            <h2 className="modal-title">{editingProduct ? t('Edit Product') : t('Add Product')}</h2>
                             <button className="btn btn-secondary" style={{ padding: '0.25rem' }} onClick={() => setShowModal(false)}>
                                 <X size={20} />
                             </button>
                         </div>
                         <form onSubmit={handleSubmit}>
                             <div className="form-group">
-                                <label className="form-label">SKU</label>
+                                <label className="form-label">{t('SKU')}</label>
                                 <input name="sku" className="input" required defaultValue={editingProduct?.sku} placeholder="e.g. PRD-001" />
                             </div>
                             <div className="form-group">
-                                <label className="form-label">Name</label>
-                                <input name="name" className="input" required defaultValue={editingProduct?.name} placeholder="Product name" />
+                                <label className="form-label">{t('Name')}</label>
+                                <input name="name" className="input" required defaultValue={editingProduct?.name} placeholder={t('Product name')} />
                             </div>
                             <div className="form-group">
-                                <label className="form-label">Description</label>
-                                <textarea name="description" className="input" rows={2} defaultValue={editingProduct?.description} placeholder="Product description (optional)" />
+                                <label className="form-label">{t('Description')}</label>
+                                <textarea name="description" className="input" rows={2} defaultValue={editingProduct?.description} placeholder={t('Product description (optional)')} />
                             </div>
                             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-md)' }}>
                                 <div className="form-group">
-                                    <label className="form-label">Sale Price</label>
+                                    <label className="form-label">{t('Sale Price')}</label>
                                     <input name="unit_price" type="number" step="0.01" className="input" defaultValue={editingProduct?.unit_price || 0} />
                                 </div>
                                 <div className="form-group">
-                                    <label className="form-label">Cost Price</label>
+                                    <label className="form-label">{t('Cost Price')}</label>
                                     <input name="cost_price" type="number" step="0.01" className="input" defaultValue={editingProduct?.cost_price || 0} />
                                 </div>
                             </div>
                             <div className="form-group">
-                                <label className="form-label">Unit of Measure</label>
+                                <label className="form-label">{t('Unit of Measure')}</label>
                                 <select name="unit" className="input" defaultValue={editingProduct?.unit || 'pcs'}>
                                     <option value="pcs">Pieces (pcs)</option>
                                     <option value="kg">Kilograms (kg)</option>
@@ -235,8 +376,22 @@ export default function Products() {
                                 </select>
                             </div>
                             <div className="form-group">
+                                <label className="form-label">{t('Category')}</label>
+                                <select name="category_id" className="input" defaultValue={editingProduct?.category_id || ''}>
+                                    <option value="">{t('No category')}</option>
+                                    {categories?.items?.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
+                                </select>
+                            </div>
+                            <div className="form-group">
+                                <label className="form-label">{t('Supplier')}</label>
+                                <select name="supplier_id" className="input" defaultValue={editingProduct?.supplier_id || ''}>
+                                    <option value="">{t('No supplier')}</option>
+                                    {suppliers?.items?.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}
+                                </select>
+                            </div>
+                            <div className="form-group">
                                 <label className="form-label">
-                                    {editingProduct ? 'Stock on Hand' : 'Initial Stock'}
+                                    {editingProduct ? t('Stock on Hand') : t('Initial Stock')}
                                 </label>
                                 <input 
                                     name="stock" 
@@ -244,15 +399,15 @@ export default function Products() {
                                     min="0" 
                                     className="input" 
                                     defaultValue={editingProduct?.total_stock || 0} 
-                                    placeholder="Quantity" 
+                                    placeholder={t('Quantity')}
                                 />
                             </div>
                             <div className="form-actions">
                                 <button type="button" className="btn btn-secondary" onClick={() => setShowModal(false)}>
-                                    Cancel
+                                    {t('Cancel')}
                                 </button>
                                 <button type="submit" className="btn btn-primary">
-                                    {editingProduct ? 'Save' : 'Create'}
+                                    {editingProduct ? t('Save') : t('Create')}
                                 </button>
                             </div>
                         </form>
@@ -267,22 +422,22 @@ export default function Products() {
                         <div className="modal-header">
                             <h2 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                                 <AlertTriangle size={20} style={{ color: 'var(--color-danger)' }} />
-                                Delete Product?
+                                {t('Delete Product?')}
                             </h2>
                             <button className="btn btn-secondary" style={{ padding: '0.25rem' }} onClick={() => setDeleteConfirm(null)}>
                                 <X size={20} />
                             </button>
                         </div>
                         <p style={{ marginBottom: 'var(--space-lg)' }}>
-                            Are you sure you want to delete <strong>"{deleteConfirm.name}"</strong>? 
-                            This action cannot be undone.
+                            {t('Are you sure you want to delete')} <strong>"{deleteConfirm.name}"</strong>?
+                            {t('This action cannot be undone.')}
                         </p>
                         <div className="form-actions">
                             <button type="button" className="btn btn-secondary" onClick={() => setDeleteConfirm(null)}>
-                                Cancel
+                                {t('Cancel')}
                             </button>
                             <button type="button" className="btn btn-danger" onClick={confirmDelete}>
-                                Delete
+                                {t('Delete')}
                             </button>
                         </div>
                     </div>

@@ -28,6 +28,8 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/stockmaster
       SECRET_KEY: your-super-secret-key-change-in-production
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@stockmaster.com}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
     depends_on:
       db:
         condition: service_healthy

@@ -1,7 +1,11 @@
+import csv
+import io
 from typing import Annotated, Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Depends, File, HTTPException, status, Query, UploadFile
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
+from sqlalchemy import delete, select, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
@@ -12,7 +16,7 @@ from app.models.transaction import Transaction, TransactionType
 from app.schemas.product import (
     ProductCreate, ProductUpdate, ProductResponse, ProductListResponse
 )
-from app.api.deps import CurrentUser
+from app.api.deps import CurrentUser, ManagerUser
 
 
 router = APIRouter(prefix="/products", tags=["Products"])
@@ -102,6 +106,120 @@ async def get_products(
     )
 
 
+@router.post("/import", status_code=status.HTTP_201_CREATED)
+async def import_products_csv(
+    file: Annotated[UploadFile, File()],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    current_user: ManagerUser,
+):
+    if file.size and file.size > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="CSV file must be 5 MB or smaller")
+
+    content = await file.read()
+    if len(content) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="CSV file must be 5 MB or smaller")
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=400, detail="CSV must use UTF-8 encoding") from exc
+
+    try:
+        delimiter = csv.Sniffer().sniff(text[:4096], delimiters=",;\t").delimiter
+        reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
+    except csv.Error as exc:
+        raise HTTPException(status_code=400, detail="Could not determine CSV format") from exc
+
+    aliases = {
+        "sale price": "unit_price",
+        "cost price": "cost_price",
+        "stock": "initial_stock",
+        "initial stock": "initial_stock",
+        "unit of measure": "unit",
+    }
+    headers = {
+        original: aliases.get(original.strip().lower(), original.strip().lower().replace(" ", "_"))
+        for original in (reader.fieldnames or [])
+    }
+    if not {"sku", "name"}.issubset(headers.values()):
+        raise HTTPException(status_code=400, detail="CSV must contain SKU and Name columns")
+
+    parsed_rows = []
+    errors = []
+    seen_skus = set()
+    for row_number, raw_row in enumerate(reader, start=2):
+        normalized = {
+            headers[key]: (
+                None if value is None or value.strip() == "" and headers[key] in {"category_id", "supplier_id", "barcode", "image_url", "description"}
+                else value.strip()
+            )
+            for key, value in raw_row.items()
+            if key in headers
+        }
+        if not any(normalized.values()):
+            continue
+        try:
+            product_data = ProductCreate.model_validate(normalized)
+            if product_data.sku in seen_skus:
+                errors.append({"row": row_number, "message": f"Duplicate SKU in file: {product_data.sku}"})
+                continue
+            seen_skus.add(product_data.sku)
+            parsed_rows.append((row_number, product_data))
+        except ValidationError as exc:
+            errors.append({"row": row_number, "message": str(exc)})
+
+    if errors:
+        raise HTTPException(status_code=422, detail={"message": "CSV contains invalid rows", "rows": errors})
+    if not parsed_rows:
+        raise HTTPException(status_code=400, detail="CSV contains no product rows")
+
+    skus = [product_data.sku for _, product_data in parsed_rows]
+    existing = set((await db.scalars(select(Product.sku).where(Product.sku.in_(skus)))).all())
+    duplicates = [
+        {"row": row_number, "message": f"SKU already exists: {product_data.sku}"}
+        for row_number, product_data in parsed_rows
+        if product_data.sku in existing
+    ]
+    if duplicates:
+        raise HTTPException(status_code=409, detail={"message": "Some SKUs already exist", "rows": duplicates})
+
+    location = None
+    if any(product_data.initial_stock > 0 for _, product_data in parsed_rows):
+        location = await db.scalar(select(Location).order_by(Location.id).limit(1))
+        if location is None:
+            location = Location(name="Main Warehouse", type="warehouse")
+            db.add(location)
+            await db.flush()
+
+    imported = []
+    try:
+        for _, product_data in parsed_rows:
+            product = Product(**product_data.model_dump(exclude={"initial_stock"}))
+            db.add(product)
+            await db.flush()
+            imported.append({"id": product.id, "sku": product.sku, "name": product.name})
+            if product_data.initial_stock > 0 and location is not None:
+                db.add(Inventory(
+                    product_id=product.id,
+                    location_id=location.id,
+                    quantity=product_data.initial_stock,
+                ))
+                db.add(Transaction(
+                    product_id=product.id,
+                    location_id=location.id,
+                    type=TransactionType.STOCK_IN,
+                    quantity=product_data.initial_stock,
+                    reference="CSV import",
+                    notes="Initial stock from product CSV import",
+                    user_id=current_user.id,
+                ))
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Import conflicts with existing product data") from exc
+
+    return {"imported": len(imported), "items": imported}
+
+
 @router.get("/{product_id}", response_model=ProductResponse)
 async def get_product(
     product_id: int,
@@ -154,7 +272,7 @@ async def get_product(
 async def create_product(
     product_data: ProductCreate,
     db: Annotated[AsyncSession, Depends(get_db)],
-    current_user: CurrentUser,
+    current_user: ManagerUser,
 ):
     """Create a new product."""
     # Check SKU uniqueness
@@ -234,7 +352,7 @@ async def update_product(
     product_id: int,
     product_data: ProductUpdate,
     db: Annotated[AsyncSession, Depends(get_db)],
-    current_user: CurrentUser,
+    current_user: ManagerUser,
 ):
     """Update a product."""
     result = await db.execute(
@@ -350,7 +468,7 @@ async def update_product(
 async def delete_product(
     product_id: int,
     db: Annotated[AsyncSession, Depends(get_db)],
-    current_user: CurrentUser,
+    current_user: ManagerUser,
 ):
     """Delete a product."""
     result = await db.execute(select(Product).where(Product.id == product_id))
@@ -362,7 +480,9 @@ async def delete_product(
             detail="Product not found"
         )
     
-    await db.delete(product)
+    await db.execute(delete(Inventory).where(Inventory.product_id == product_id))
+    await db.execute(delete(Transaction).where(Transaction.product_id == product_id))
+    await db.execute(delete(Product).where(Product.id == product_id))
     await db.commit()
 
 
