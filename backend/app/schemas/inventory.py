@@ -52,6 +52,7 @@ class InventoryListResponse(BaseModel):
 
 # Low stock alert
 class LowStockAlert(BaseModel):
+    inventory_id: int
     product_id: int
     product_name: str
     product_sku: str

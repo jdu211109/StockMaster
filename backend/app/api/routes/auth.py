@@ -14,7 +14,7 @@ from app.core.security import (
 from app.models.user import User
 from app.schemas.auth import LoginRequest, TokenResponse, TokenRefreshRequest
 from app.schemas.user import UserCreate, UserResponse
-from app.api.deps import CurrentUser
+from app.api.deps import AdminUser, CurrentUser
 
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -23,9 +23,10 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 async def register(
     user_data: UserCreate,
-    db: Annotated[AsyncSession, Depends(get_db)]
+    db: Annotated[AsyncSession, Depends(get_db)],
+    current_user: AdminUser,
 ):
-    """Register a new user."""
+    """Create a user account (Admin only)."""
     # Check if email already exists
     result = await db.execute(select(User).where(User.email == user_data.email))
     if result.scalar_one_or_none():

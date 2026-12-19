@@ -67,15 +67,19 @@ async def get_inventory(
 async def get_low_stock_alerts(
     db: Annotated[AsyncSession, Depends(get_db)],
     current_user: CurrentUser,
+    location_id: Optional[int] = None,
 ):
     """Get all low stock alerts."""
     query = select(Inventory).options(
         selectinload(Inventory.product), selectinload(Inventory.location)
     ).where(Inventory.quantity <= Inventory.reorder_level)
+    if location_id is not None:
+        query = query.where(Inventory.location_id == location_id)
     
     result = await db.execute(query.order_by(Inventory.quantity))
     alerts = [
         LowStockAlert(
+            inventory_id=inv.id,
             product_id=inv.product_id,
             product_name=inv.product.name if inv.product else "Unknown",
             product_sku=inv.product.sku if inv.product else "Unknown",
